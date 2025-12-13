@@ -37,8 +37,9 @@
     .bad{color:var(--bad);font-weight:800;}
     .muted{color:var(--muted);}
     .hr{height:1px;background:var(--line);margin:10px 0;}
+    .mono{font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,"Liberation Mono","Courier New",monospace;}
 
-    /* Preview: белая страница + белые поля + картинка, растянутая в окно */
+    /* Preview */
     .pagePreview{
       width:100%;
       border-radius:14px;
@@ -57,8 +58,7 @@
       inset:0;
       background-position:center;
       background-repeat:no-repeat;
-      /* ВАЖНО: растягиваем (не contain/cover) */
-      background-size: 100% 100%;
+      background-size:100% 100%; /* растягиваем без сохранения пропорций */
     }
     .shadowLine{
       position:absolute; inset:0;
@@ -70,10 +70,10 @@
 <body>
   <div class="wrap">
     <section class="card">
-      <h1>Поля → PDF (без обрезки)</h1>
+      <h1>Поля → PDF (4 стороны)</h1>
       <p class="sub">
-        Загрузи несколько изображений → задай формат и белые поля → получи один PDF.
-        <br><span class="tiny">Картинки не отправляются на сервер: всё делается локально.</span>
+        Загрузи несколько изображений → задай формат и белые поля (сверху/справа/снизу/слева) → получи один PDF.
+        <br><span class="tiny">Файлы не уходят на сервер: всё делается локально.</span>
       </p>
 
       <label>Загрузить изображения (JPG/PNG)</label>
@@ -102,8 +102,27 @@
         </div>
       </div>
 
-      <label>Белые поля вокруг изображения (мм)</label>
-      <input id="marginMm" type="number" min="0" step="1" value="10"/>
+      <label>Белые поля (мм)</label>
+      <div class="row">
+        <div>
+          <label style="margin-top:0">Слева</label>
+          <input id="mLeft" type="number" min="0" step="1" value="10"/>
+        </div>
+        <div>
+          <label style="margin-top:0">Справа</label>
+          <input id="mRight" type="number" min="0" step="1" value="10"/>
+        </div>
+      </div>
+      <div class="row">
+        <div>
+          <label>Сверху</label>
+          <input id="mTop" type="number" min="0" step="1" value="10"/>
+        </div>
+        <div>
+          <label>Снизу</label>
+          <input id="mBottom" type="number" min="0" step="1" value="10"/>
+        </div>
+      </div>
 
       <div class="hr"></div>
 
@@ -111,8 +130,7 @@
       <p class="warn" id="status"></p>
 
       <p class="tiny muted">
-        Примечание: “без потери качества” здесь = изображения встраиваются в PDF без перерисовки через canvas.
-        Но если растянуть маленькое изображение на большой формат, физическая детализация (эффективный DPI) всё равно упадёт.
+        Картинка не обрезается и <b>растягивается</b> под окно внутри полей. Поля — белые.
       </p>
     </section>
 
@@ -122,7 +140,7 @@
           <div class="fn">Файлы</div>
           <div class="meta" id="countMeta">Пока ничего не загружено</div>
         </div>
-        <span class="pill" id="libMeta">pdf-lib: loading…</span>
+        <span class="pill" id="libMeta">pdf-lib: загрузка…</span>
       </div>
 
       <div class="hr"></div>
@@ -130,7 +148,38 @@
     </section>
   </div>
 
-  <script src="https://unpkg.com/pdf-lib@1.17.1/dist/pdf-lib.min.js"></script>
+  <script>
+    // Надёжная загрузка pdf-lib: пробуем несколько CDN.
+    // Если хочешь 100% стабильность — скачай pdf-lib.min.js в репозиторий и подключи локально:
+    // <script src="./pdf-lib.min.js"></script>
+    (function loadPdfLib() {
+      const sources = [
+        "https://unpkg.com/pdf-lib@1.17.1/dist/pdf-lib.min.js",
+        "https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js"
+      ];
+
+      function inject(src) {
+        return new Promise((resolve, reject) => {
+          const s = document.createElement("script");
+          s.src = src;
+          s.async = true;
+          s.onload = () => resolve(src);
+          s.onerror = () => reject(new Error("Failed: " + src));
+          document.head.appendChild(s);
+        });
+      }
+
+      (async () => {
+        for (const src of sources) {
+          try {
+            await inject(src);
+            if (window.PDFLib) return;
+          } catch (e) {}
+        }
+      })();
+    })();
+  </script>
+
   <script>
   (() => {
     const $ = (id) => document.getElementById(id);
@@ -143,7 +192,12 @@
     const pagePreset = $("pagePreset");
     const pageW = $("pageW");
     const pageH = $("pageH");
-    const marginMm = $("marginMm");
+
+    const mLeft = $("mLeft");
+    const mRight = $("mRight");
+    const mTop = $("mTop");
+    const mBottom = $("mBottom");
+
     const exportBtn = $("exportPdf");
     const libMeta = $("libMeta");
 
@@ -161,12 +215,36 @@
     const mmToPt = (mm) => (mm / 25.4) * 72;
     const cmToPt = (cm) => (cm / 2.54) * 72;
 
+    const uid = () => (globalThis.crypto?.randomUUID?.() ?? ("id-" + Date.now() + "-" + Math.random().toString(16).slice(2)));
+
     function currentPageCm() {
       return {
         w: Math.max(0.1, Number(pageW.value || 0)),
         h: Math.max(0.1, Number(pageH.value || 0)),
       };
     }
+
+    function currentMarginsMm() {
+      return {
+        l: Math.max(0, Number(mLeft.value || 0)),
+        r: Math.max(0, Number(mRight.value || 0)),
+        t: Math.max(0, Number(mTop.value || 0)),
+        b: Math.max(0, Number(mBottom.value || 0)),
+      };
+    }
+
+    function updateLibBadge() {
+      if (window.PDFLib) {
+        libMeta.textContent = "pdf-lib: OK";
+        libMeta.style.borderColor = "#1d3";
+      } else {
+        libMeta.textContent = "pdf-lib: НЕ ЗАГРУЗИЛСЯ";
+        libMeta.style.borderColor = "#ff8a7a";
+      }
+    }
+
+    // через 1.5 сек покажем честный статус (если CDN заблокирован — будет видно)
+    setTimeout(updateLibBadge, 1500);
 
     function setPresetUI(pkey) {
       if (pkey === "custom") return;
@@ -180,7 +258,7 @@
       if (pagePreset.value !== "custom") setPresetUI(pagePreset.value);
     });
 
-    [pageW, pageH, marginMm].forEach(el => {
+    [pageW, pageH, mLeft, mRight, mTop, mBottom].forEach(el => {
       el.addEventListener("input", refreshPreviews);
       el.addEventListener("change", refreshPreviews);
     });
@@ -221,7 +299,7 @@
 
       const meta = document.createElement("div");
       meta.className = "meta";
-      meta.innerHTML = `Исходник: <span style="font-family:ui-monospace,monospace">${item.imgW}×${item.imgH}</span> • ${item.mime.replace("image/","").toUpperCase()}`;
+      meta.innerHTML = `Исходник: <span class="mono">${item.imgW}×${item.imgH}</span> • ${item.mime.replace("image/","").toUpperCase()}`;
 
       left.appendChild(fn);
       left.appendChild(meta);
@@ -262,9 +340,7 @@
 
       const note = document.createElement("div");
       note.className = "tiny muted";
-      note.innerHTML =
-        `Картинка <b>растягивается</b> под окно внутри полей (без обрезки).<br/>` +
-        `Если пропорции не совпадают — будет искажение (как ты и попросила).`;
+      note.innerHTML = `Картинка растягивается под окно. Поля — белые.`;
 
       grid.appendChild(preview);
       grid.appendChild(note);
@@ -277,36 +353,33 @@
     }
 
     function refreshItemPreview(item, cardEl) {
-      const card = cardEl || listEl.querySelector(\`.item[data-id="\${item.id}"]\`);
+      const card = cardEl || listEl.querySelector(`.item[data-id="${item.id}"]`);
       if (!card) return;
 
       const page = currentPageCm();
-      const mMm = Math.max(0, Number(marginMm.value || 0));
-      const mCm = mMm / 10;
+      const mm = currentMarginsMm();
 
       const prev = card.querySelector(".pagePreview");
       const inner = card.querySelector(".pageInner");
-
-      // aspect ratio preview
       prev.style.aspectRatio = `${page.w} / ${page.h}`;
 
-      // inner box as percentages
-      const innerWcm = Math.max(0, page.w - 2*mCm);
-      const innerHcm = Math.max(0, page.h - 2*mCm);
+      const lCm = mm.l / 10, rCm = mm.r / 10, tCm = mm.t / 10, bCm = mm.b / 10;
+      const innerWcm = page.w - lCm - rCm;
+      const innerHcm = page.h - tCm - bCm;
 
-      // protect from negative
-      const padX = (innerWcm <= 0) ? 0.5 : (mCm / page.w);
-      const padY = (innerHcm <= 0) ? 0.5 : (mCm / page.h);
+      if (innerWcm <= 0 || innerHcm <= 0) {
+        inner.style.left = "49%"; inner.style.right = "49%";
+        inner.style.top = "49%"; inner.style.bottom = "49%";
+        return;
+      }
 
-      inner.style.left = `${padX * 100}%`;
-      inner.style.right = `${padX * 100}%`;
-      inner.style.top = `${padY * 100}%`;
-      inner.style.bottom = `${padY * 100}%`;
+      inner.style.left = `${(lCm / page.w) * 100}%`;
+      inner.style.right = `${(rCm / page.w) * 100}%`;
+      inner.style.top = `${(tCm / page.h) * 100}%`;
+      inner.style.bottom = `${(bCm / page.h) * 100}%`;
     }
 
-    function refreshPreviews() {
-      items.forEach(it => refreshItemPreview(it));
-    }
+    function refreshPreviews() { items.forEach(it => refreshItemPreview(it)); }
 
     function renderList() {
       listEl.innerHTML = "";
@@ -329,7 +402,7 @@
         const blobUrl = URL.createObjectURL(new Blob([bytes], { type: f.type }));
 
         items.push({
-          id: crypto.randomUUID(),
+          id: uid(),
           file: f,
           bytes,
           mime: f.type,
@@ -348,7 +421,10 @@
       statusEl.textContent = "";
 
       if (!window.PDFLib) {
-        statusEl.textContent = "pdf-lib не загрузился. Проверь интернет/блокировки CDN.";
+        statusEl.innerHTML =
+          `<span class="bad">pdf-lib не загрузился.</span> ` +
+          `Если у тебя блокируется CDN — скачай <span class="mono">pdf-lib.min.js</span> в репозиторий и подключи локально: <span class="mono">&lt;script src="./pdf-lib.min.js"&gt;&lt;/script&gt;</span>.`;
+        updateLibBadge();
         return;
       }
       if (!items.length) {
@@ -356,17 +432,21 @@
         return;
       }
 
-      const { PDFDocument } = window.PDFLib;
+      const { PDFDocument, rgb } = window.PDFLib;
 
-      const page = currentPageCm();
-      const mMm = Math.max(0, Number(marginMm.value || 0));
-      const mPt = mmToPt(mMm);
+      const pageCm = currentPageCm();
+      const mm = currentMarginsMm();
 
-      const pageWpt = cmToPt(page.w);
-      const pageHpt = cmToPt(page.h);
+      const pageWpt = cmToPt(pageCm.w);
+      const pageHpt = cmToPt(pageCm.h);
 
-      const innerW = Math.max(0, pageWpt - 2*mPt);
-      const innerH = Math.max(0, pageHpt - 2*mPt);
+      const lPt = mmToPt(mm.l);
+      const rPt = mmToPt(mm.r);
+      const tPt = mmToPt(mm.t);
+      const bPt = mmToPt(mm.b);
+
+      const innerW = pageWpt - lPt - rPt;
+      const innerH = pageHpt - tPt - bPt;
 
       if (innerW <= 0 || innerH <= 0) {
         statusEl.textContent = "Слишком большие поля — внутреннее окно стало ≤ 0.";
@@ -380,17 +460,17 @@
       for (const it of items) {
         const page = pdfDoc.addPage([pageWpt, pageHpt]);
 
-        // белый фон (на всякий случай)
-        page.drawRectangle({ x: 0, y: 0, width: pageWpt, height: pageHpt, color: window.PDFLib.rgb(1,1,1) });
+        // белый фон (и поля)
+        page.drawRectangle({ x: 0, y: 0, width: pageWpt, height: pageHpt, color: rgb(1,1,1) });
 
         let img;
         if (it.mime === "image/jpeg") img = await pdfDoc.embedJpg(it.bytes);
         else img = await pdfDoc.embedPng(it.bytes);
 
-        // ВАЖНО: растягиваем в окно (без сохранения пропорций), без клиппинга
+        // Без обрезки. Растягиваем ровно в окно между полями.
         page.drawImage(img, {
-          x: mPt,
-          y: mPt,
+          x: lPt,
+          y: bPt,            // PDF: (0,0) снизу-слева
           width: innerW,
           height: innerH
         });
@@ -403,14 +483,13 @@
       const a = document.createElement("a");
       const stamp = new Date().toISOString().slice(0,19).replaceAll(":","-");
       a.href = url;
-      a.download = `homelly_margins_${page.w}x${page.h}_m${mMm}mm_${stamp}.pdf`;
+      a.download = `homelly_margins_${pageCm.w}x${pageCm.h}_L${mm.l}R${mm.r}T${mm.t}B${mm.b}_${stamp}.pdf`;
       a.click();
 
       setTimeout(() => URL.revokeObjectURL(url), 5000);
       statusEl.innerHTML = `<span class="good">Готово ✅</span> PDF скачан.`;
     });
 
-    libMeta.textContent = window.PDFLib ? "pdf-lib: OK" : "pdf-lib: loading…";
     setPresetUI(pagePreset.value);
   })();
   </script>
